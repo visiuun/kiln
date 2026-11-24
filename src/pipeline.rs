@@ -288,7 +288,15 @@ fn run_inner(req: &Request, ctx: &Ctx) -> Result<String, String> {
 
     let lora_name = paths::slug(&req.name);
     let mut settings = s.clone();
+    let mut attempt = 0u32;
+    // Free VRAM a retry waits for after an out-of-VRAM failure that kiln can't
+    // fix losslessly (the user's own apps hold too much).
+    let mut want_free: Option<u32> = None;
     loop {
+        if let Some(want) = want_free {
+            wait_for_vram(ctx, want)?;
+        }
+        attempt += 1;
         let plan = train::plan(cap.written, &settings, vram);
         let _ = std::fs::write(run_dir.join("plan.json"), serde_json::to_string_pretty(&plan).unwrap_or_default());
         let job = train::Job {
@@ -302,7 +310,11 @@ fn run_inner(req: &Request, ctx: &Ctx) -> Result<String, String> {
             settings: &settings,
             plan: &plan,
         };
-        let args = train::args(&job);
+        let mut args = train::args(&job);
+        if attempt > 1 {
+            // The "before training" previews already exist from the first try.
+            args.retain(|a| a != "--sample_at_first");
+        }
         let _ = std::fs::write(run_dir.join("command.txt"), args.join("\n"));
         ctx.progress(
             0.0,
@@ -312,7 +324,15 @@ fn run_inner(req: &Request, ctx: &Ctx) -> Result<String, String> {
             ),
         );
 
-        let mut log_file = std::fs::File::create(run_dir.join("train.log")).ok();
+        // Append so an out-of-VRAM attempt's log survives the retry.
+        let mut log_file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(run_dir.join("train.log"))
+            .ok();
+        if let Some(f) = log_file.as_mut() {
+            let _ = writeln!(f, "===== kiln attempt {attempt} · {} =====", args.join(" "));
+        }
         let mut oom = false;
         let mut spill = SpillWatch::new(plan.every);
         let mut tail = Vec::new();
@@ -320,6 +340,7 @@ fn run_inner(req: &Request, ctx: &Ctx) -> Result<String, String> {
         let mut cmd = proc::command(&paths::venv_python());
         cmd.arg(&launcher).args(&args).current_dir(paths::sd_scripts());
         cmd.env("PYTORCH_CUDA_ALLOC_CONF", "garbage_collection_threshold:0.8");
+        let free_at_launch = train::vram_free_mib();
         if let Some(f) = train::vram_fraction() {
             cmd.env("KILN_VRAM_FRACTION", format!("{f:.3}"));
             ctx.send(Ev::Log(format!("VRAM cap {:.0}% of the card", f * 100.0)));
@@ -375,14 +396,28 @@ fn run_inner(req: &Request, ctx: &Ctx) -> Result<String, String> {
                 )));
                 continue;
             }
-            Some(_) if oom && !plan.adam8 => {
-                settings.adam8 = true;
-                ctx.send(Ev::Warn("Out of VRAM with full-precision AdamW; retrying with 8-bit AdamW (results are near identical). Closing other GPU apps avoids this.".into()));
+            Some(_) if oom && !plan.adam8 && !plan.offload => {
+                settings.offload = true;
+                ctx.send(Ev::Warn(
+                    "Out of VRAM; retrying with the AdamW states in system RAM (same full-precision math, slightly slower).".into(),
+                ));
                 continue;
             }
-            Some(_) if oom && !settings.fp8 => {
-                settings.fp8 = true;
-                ctx.send(Ev::Warn("Still out of VRAM; retrying with the base model held in fp8 so the run can finish. Close other GPU apps for full quality next time.".into()));
+            Some(_) if oom => {
+                // Nothing left to move off the GPU without lowering precision:
+                // wait for the user to close GPU apps instead.
+                let total = vram.unwrap_or(0);
+                let base = want_free.or(free_at_launch).unwrap_or(0);
+                let want = base + 1024;
+                if total == 0 || want + 300 > total {
+                    return Err(format!(
+                        "Out of VRAM even with nothing but the model on the GPU. Last output:
+{}",
+                        tail.join("
+")
+                    ));
+                }
+                want_free = Some(want);
                 continue;
             }
             Some(c) => return Err(format!("Training failed (exit {c}). Last output:\n{}", tail.join("\n"))),
@@ -397,6 +432,37 @@ fn run_inner(req: &Request, ctx: &Ctx) -> Result<String, String> {
         Ok(Some(p)) => Ok(format!("Installed {}", p.display())),
         Ok(None) => Ok(format!("Saved {}", final_lora.display())),
         Err(e) => Ok(format!("Saved {} (install failed: {e})", final_lora.display())),
+    }
+}
+
+/// Blocks until `want` MiB of VRAM are free (the user closing GPU apps), telling
+/// them which apps hold it. Stop cancels.
+fn wait_for_vram(ctx: &Ctx, want: u32) -> Result<(), String> {
+    let apps = train::vram_apps();
+    let named = if apps.is_empty() {
+        "other GPU apps".to_string()
+    } else {
+        apps.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
+    };
+    ctx.send(Ev::Warn(format!(
+        "Out of VRAM at full precision. Close {named} (or turn off their hardware acceleration) and training restarts by itself; kiln won't lower quality to fit."
+    )));
+    let gb = |m: u32| m as f32 / 1024.0;
+    loop {
+        ctx.check()?;
+        let free = train::vram_free_mib().unwrap_or(0);
+        if free >= want {
+            ctx.send(Ev::Log(format!("{:.1} GB VRAM free, restarting training", gb(free))));
+            return Ok(());
+        }
+        ctx.progress(
+            free as f32 / want as f32,
+            format!("Waiting for free VRAM · {:.1} of {:.1} GB", gb(free), gb(want)),
+        );
+        for _ in 0..20 {
+            ctx.check()?;
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
     }
 }
 

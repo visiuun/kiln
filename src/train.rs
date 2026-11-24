@@ -26,12 +26,16 @@ pub struct Settings {
     pub skip_comics: bool,
     pub skip_empty: bool,
     pub flip: bool,
-    /// Force 8-bit AdamW. Off = full precision, switched on automatically
-    /// only if a run runs out of VRAM.
+    /// Force 8-bit AdamW (quantised optimizer states). Never switched on
+    /// automatically: kiln frees VRAM losslessly instead.
     pub adam8: bool,
-    /// Keep the frozen base model in fp8. Last-resort fallback only, when even
-    /// 8-bit AdamW runs out of VRAM (frees ~2.5 GB, slight quality cost).
+    /// Keep the frozen base model in fp8 (frees ~2.5 GB, slight quality cost).
+    /// Never switched on automatically.
     pub fp8: bool,
+    /// Keep the fp32 AdamW states in system RAM. Set by kiln on an out-of-VRAM
+    /// retry; small cards get it from the start (see `offload_optimizer`).
+    #[serde(skip)]
+    pub offload: bool,
 }
 
 impl Default for Settings {
@@ -54,6 +58,7 @@ impl Default for Settings {
             flip: false,
             adam8: false,
             fp8: false,
+            offload: false,
         }
     }
 }
@@ -70,6 +75,9 @@ pub struct Plan {
     pub every: u32,
     pub epochs_approx: f32,
     pub adam8: bool,
+    /// Full-precision AdamW with its states in system RAM instead of VRAM.
+    #[serde(default)]
+    pub offload: bool,
 }
 
 pub fn vram_mib() -> Option<u32> {
@@ -86,6 +94,32 @@ pub fn vram_used_mib() -> Option<u32> {
         .output()
         .ok()?;
     String::from_utf8_lossy(&out.stdout).lines().next()?.trim().parse().ok()
+}
+
+pub fn vram_free_mib() -> Option<u32> {
+    Some(vram_mib()?.saturating_sub(vram_used_mib()?))
+}
+
+/// Apps holding the most VRAM, biggest first. Windows' per-process counters
+/// overcount, so only the names are shown, never sizes.
+pub fn vram_apps() -> Vec<String> {
+    const SCRIPT: &str = r#"(Get-Counter '\GPU Process Memory(*)\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples |
+ Where-Object CookedValue -gt 100MB | Sort-Object CookedValue -Descending | ForEach-Object {
+ if ($_.InstanceName -match 'pid_(\d+)_') { (Get-Process -Id $matches[1] -ErrorAction SilentlyContinue).ProcessName } }"#;
+    let Ok(out) = crate::proc::command(Path::new("powershell"))
+        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        .output()
+    else {
+        return Vec::new();
+    };
+    let skip = ["dwm", "explorer", "kiln", "python", "csrss", "System", "Idle"];
+    let mut names: Vec<String> = Vec::new();
+    for n in String::from_utf8_lossy(&out.stdout).lines().map(str::trim) {
+        if !n.is_empty() && !skip.iter().any(|s| s.eq_ignore_ascii_case(n)) && !names.iter().any(|x| x == n) {
+            names.push(n.to_string());
+        }
+    }
+    names
 }
 
 /// Share of VRAM the trainer may use: what's free right now minus a safety margin.
@@ -113,10 +147,17 @@ pub fn auto_batch(vram: Option<u32>) -> u32 {
     }
 }
 
-/// Full-precision AdamW fits from 12 GB up; smaller cards need the ~0.6 GB that
-/// 8-bit optimizer states save.
-pub fn use_adam8(s: &Settings, vram: Option<u32>) -> bool {
-    s.adam8 || vram.unwrap_or(8192) < 11_000
+/// 8-bit AdamW only when the user asks for it. Offloaded fp32 states take less
+/// VRAM than 8-bit states on the GPU, so small cards never need it.
+pub fn use_adam8(s: &Settings, _vram: Option<u32>) -> bool {
+    s.adam8
+}
+
+/// Below 16 GB the ~0.9 GB of fp32 AdamW states decide whether a run fits next
+/// to whatever the desktop holds (1.5-2.5 GB measured on a 12 GB card), so they
+/// go to system RAM from the start. Same math, ~2% slower, no OOM retry.
+pub fn offload_optimizer(s: &Settings, vram: Option<u32>) -> bool {
+    !use_adam8(s, vram) && (s.offload || vram.unwrap_or(8192) < 16_000)
 }
 
 /// How long to train. A style needs the model to see roughly 6-20k images
@@ -137,6 +178,7 @@ pub fn plan(images: usize, s: &Settings, vram: Option<u32>) -> Plan {
         every,
         epochs_approx: (steps * batch * accum) as f32 / images.max(1) as f32,
         adam8: use_adam8(s, vram),
+        offload: offload_optimizer(s, vram),
     }
 }
 
@@ -216,7 +258,12 @@ pub fn args(j: &Job) -> Vec<String> {
         "--max_train_steps".into(),
         p.steps.to_string(),
         "--optimizer_type".into(),
-        if p.adam8 { "AdamW8bit" } else { "AdamW" }.into(),
+        match (p.adam8, p.offload) {
+            (true, _) => "AdamW8bit",
+            (false, true) => "kiln_optim.OffloadAdamW",
+            (false, false) => "AdamW",
+        }
+        .into(),
         "--optimizer_args".into(),
         "weight_decay=0.01".into(),
         "betas=0.9,0.99".into(),
@@ -383,7 +430,9 @@ mod tests {
     fn plan_is_sane() {
         let s = Settings::default();
         let p = plan(3000, &s, Some(12227));
-        assert_eq!((p.batch, p.accum, p.adam8), (1, 4, false));
+        assert_eq!((p.batch, p.accum, p.adam8, p.offload), (1, 4, false, true));
+        assert!(!plan(3000, &s, Some(24_576)).offload);
+        assert!(!plan(3000, &s, Some(6_144)).adam8, "small cards stay full precision");
         assert_eq!(plan(3000, &s, Some(24_576)).batch, 4);
         assert_eq!(p.steps % p.every, 0);
         assert!(p.steps >= 5000 && p.steps <= 5200, "{p:?}");

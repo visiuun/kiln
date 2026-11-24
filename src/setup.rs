@@ -175,6 +175,7 @@ fn fetch_sd_scripts(env: &Path, repo: &Path, cancel: &Cancel, log: &mut dyn FnMu
 pub fn launcher_script() -> std::io::Result<PathBuf> {
     let p = paths::env_dir().join("kiln_launch.py");
     std::fs::write(&p, include_str!("../python/launch.py"))?;
+    std::fs::write(paths::env_dir().join("kiln_optim.py"), include_str!("../python/optim.py"))?;
     Ok(p)
 }
 

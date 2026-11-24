@@ -541,7 +541,11 @@ impl App {
                         p.steps,
                         p.batch,
                         p.accum,
-                        if p.adam8 { "AdamW 8-bit" } else { "AdamW fp32" },
+                        match (p.adam8, p.offload) {
+                            (true, _) => "AdamW 8-bit",
+                            (false, true) => "AdamW fp32 (states in RAM)",
+                            (false, false) => "AdamW fp32",
+                        },
                         self.form.settings.checkpoints
                     ))
                     .size(12.5),
@@ -764,7 +768,7 @@ impl App {
         ui.checkbox(&mut s.flip, "Mirror images (only if the art has no text)");
         ui.checkbox(
             &mut s.adam8,
-            "8-bit optimizer (saves ~0.6 GB VRAM; used automatically if VRAM runs out)",
+            "8-bit optimizer (lower precision; never used unless ticked)",
         );
         if ui
             .add(egui::Button::new(RichText::new("Reset to recommended").size(12.0).color(DIM)).frame(false))

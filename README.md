@@ -69,7 +69,7 @@ kiln does all of that. It is a native Windows app that sets up its own private t
   - bf16 training, 225-token captions (nothing truncated), shuffled tags with the trigger kept first
   - aspect-ratio bucketing from 512 to 2048 px, effective batch 4 on any card (gradient accumulation on smaller GPUs)
   - training length scaled to the dataset (about 6k–20k image views), so 80 images and 3000 images both come out right
-- **Built for 12 GB cards.** Windows doesn't fail when VRAM runs out, it silently spills into system RAM and training gets 10–20x slower. kiln caps PyTorch to the VRAM that is actually free so it recycles memory instead, watches step times to warn you if spilling starts anyway, and on a real out-of-memory error retries automatically with a smaller batch, then 8-bit AdamW, then an fp8 base model.
+- **Built for 12 GB cards.** Windows doesn't fail when VRAM runs out, it silently spills into system RAM and training gets 10–20x slower. kiln caps PyTorch to the VRAM that is actually free so it recycles memory instead, watches step times to warn you if spilling starts anyway, and never trades quality for memory on its own: below 16 GB the full-precision AdamW states live in system RAM (same fp32 math, ~0.9 GB of VRAM freed, ~2% slower). If a run still runs out of memory it retries at a smaller batch, then names the apps holding VRAM and restarts by itself once you close them.
 - **Pick by eye.** Sample images are rendered before training and at every checkpoint, always with the same prompts and seeds: one from the artist's own most common tags, two that test flexibility. Click any to enlarge, then **install** the one you like. The final checkpoint is installed automatically.
 - **Overnight friendly.** Keeps the PC awake while training, optional shutdown when finished (with a 2 minute cancel window), everything resumable, and closing kiln kills the trainer so nothing keeps running on your GPU.
 
@@ -101,7 +101,7 @@ Strength **0.8–1.0** is a good start. Because the LoRA was trained on the Illu
 | | |
 | --- | --- |
 | OS | Windows 10 (1803 or newer) or Windows 11, 64-bit |
-| GPU | NVIDIA RTX 30 series or newer (bf16). **12 GB VRAM or more recommended**; smaller cards switch to 8-bit AdamW automatically |
+| GPU | NVIDIA RTX 30 series or newer (bf16). **12 GB VRAM or more recommended**; smaller cards keep full precision with the optimizer in system RAM |
 | Driver | A recent NVIDIA driver (CUDA 12.8 support, i.e. 570 or newer) |
 | Disk | ~15 GB for the environment and base model, plus space for your projects |
 | Internet | First run only (PyTorch, sd-scripts, tagger, base model) |
@@ -125,7 +125,7 @@ Every default is the best setting that fits your GPU; *Reset to recommended* put
 | Hold back comics | on | Leaves comic and 4koma pages out; panel borders bleed into everything |
 | Hold back images with no people | on | Leaves out link placeholders, logos and announcements |
 | Mirror images | off | Random horizontal flips for more variety; only safe when the art has no text or asymmetric details |
-| 8-bit optimizer | off | Saves ~0.6 GB VRAM; switched on automatically if a run runs out of memory |
+| 8-bit optimizer | off | Quantised optimizer states. Never switched on automatically; kiln moves the full-precision states to system RAM instead |
 
 ## Command line
 
@@ -159,7 +159,7 @@ Rerunning a project reuses cleaned images, tags and cached latents, so changing 
 
 ## Troubleshooting
 
-**Training got very slow and kiln warns about spilling into system RAM.** Another app is using VRAM (games, browsers with hardware acceleration, other AI tools). Close them and start again. To make Windows fail fast instead of spilling, open NVIDIA Control Panel → *Manage 3D settings* → *Program settings*, add `%LOCALAPPDATA%\kiln\env\venv\Scripts\python.exe` and set *CUDA - Sysmem Fallback Policy* to *Prefer No Sysmem Fallback*; kiln then retries at lower memory automatically.
+**Training got very slow and kiln warns about spilling into system RAM.** Another app is using VRAM (games, browsers with hardware acceleration, other AI tools). Close them and start again. To make Windows fail fast instead of spilling, open NVIDIA Control Panel → *Manage 3D settings* → *Program settings*, add `%LOCALAPPDATA%\kiln\env\venv\Scripts\python.exe` and set *CUDA - Sysmem Fallback Policy* to *Prefer No Sysmem Fallback*; kiln then catches the out-of-memory error and frees VRAM without lowering precision.
 
 **"PyTorch cannot see an NVIDIA GPU".** Update the NVIDIA driver and press Start again; setup continues where it stopped.
 
