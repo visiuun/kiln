@@ -240,7 +240,7 @@ fn run_inner(req: &Request, ctx: &Ctx) -> Result<String, String> {
         Some(0) => {}
         Some(c) => return Err(format!("Tagger failed (exit {c}):\n{}", err_tail.join("\n"))),
     }
-    ctx.send(Ev::Done(Stage::Tag, "WD EVA02-Large v3".into()));
+    ctx.send(Ev::Done(Stage::Tag, "PixAI Tagger v1.0".into()));
 
     // 5. Captions.
     ctx.send(Ev::Begin(Stage::Caption));

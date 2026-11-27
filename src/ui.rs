@@ -619,7 +619,7 @@ impl App {
         }
         ui.add_space(6.0);
         ui.label(
-            RichText::new("First run installs a private Python + PyTorch (~6 GB) and the WD tagger. Nothing in Stability Matrix is changed except the finished LoRA landing in its Lora folder.")
+            RichText::new("First run installs a private Python + PyTorch (~6 GB) and the PixAI tagger. Nothing in Stability Matrix is changed except the finished LoRA landing in its Lora folder.")
                 .size(11.0)
                 .color(FAINT.gamma_multiply(2.4)),
         );

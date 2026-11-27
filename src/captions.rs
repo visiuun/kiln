@@ -19,6 +19,9 @@ struct Rec {
     g: Vec<(String, f32)>,
     #[serde(default)]
     c: Vec<(String, f32)>,
+    /// Series / copyright (PixAI tagger; absent in older WD tag files).
+    #[serde(default)]
+    y: Vec<(String, f32)>,
     #[serde(default)]
     error: Option<String>,
 }
@@ -153,7 +156,15 @@ pub fn write(tags_jsonl: &Path, img_dir: &Path, held_dir: &Path, trigger: &str, 
                 general.push(clean(t))
             }
         }
-        let chars: Vec<String> = rec.c.iter().filter(|(_, p)| *p >= o.character).map(|(t, _)| clean(t)).collect();
+        // Characters and their series share the character threshold: both name
+        // a subject the LoRA should not absorb into the style.
+        let chars: Vec<String> = rec
+            .c
+            .iter()
+            .chain(&rec.y)
+            .filter(|(_, p)| *p >= o.character)
+            .map(|(t, _)| clean(t))
+            .collect();
 
         let mut parts = vec![trigger.to_string()];
         parts.extend(counts.iter().cloned());
@@ -216,4 +227,24 @@ pub fn sample_prompts(trigger: &str, top: &[(String, usize)]) -> Vec<String> {
         7,
     ));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn characters_and_series_are_captioned() {
+        let dir = std::env::temp_dir().join(format!("kiln-cap-y-{}", std::process::id()));
+        let (img, held) = (dir.join("img"), dir.join("held"));
+        std::fs::create_dir_all(&img).unwrap();
+        std::fs::write(img.join("a.png"), b"").unwrap();
+        let line = r#"{"f":"a.png","m":"pixai-v1.0","r":{"general":0.9},"g":[["1girl",0.9],["smile",0.5],["blush",0.2]],"c":[["hatsune_miku",0.95],["kagamine_rin",0.4]],"y":[["vocaloid",0.97],["project_diva",0.3]]}"#;
+        std::fs::write(dir.join("tags.jsonl"), format!("{line}\n")).unwrap();
+        let rep = write(&dir.join("tags.jsonl"), &img, &held, "artist", &CaptionOpts::default()).unwrap();
+        assert_eq!(rep.written, 1);
+        let cap = std::fs::read_to_string(img.join("a.txt")).unwrap();
+        assert_eq!(cap, "artist, 1girl, hatsune miku, vocaloid, smile");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

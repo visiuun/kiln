@@ -58,10 +58,10 @@ kiln does all of that. It is a native Windows app that sets up its own private t
 
 ## Features
 
-- **Zero setup.** On first run kiln installs everything it needs into `%LOCALAPPDATA%\kiln`: [uv](https://github.com/astral-sh/uv), a private Python 3.10, PyTorch 2.8 with CUDA 12.8 (so RTX 50 series works), kohya sd-scripts pinned to a known-good commit, and the WD tagger. No Git, no Python, no CUDA toolkit needed. Your system Python, Stability Matrix and ComfyUI are never touched.
+- **Zero setup.** On first run kiln installs everything it needs into `%LOCALAPPDATA%\kiln`: [uv](https://github.com/astral-sh/uv), a private Python 3.10, PyTorch 2.8 with CUDA 12.8 (so RTX 50 series works), kohya sd-scripts pinned to a known-good commit, and the PixAI tagger. No Git, no Python, no CUDA toolkit needed. Your system Python, Stability Matrix and ComfyUI are never touched.
 - **Base model handled.** Defaults to **Illustrious XL v0.1**, the base nearly every Illustrious model (Nova Anime, WAI, and the rest) is tuned from, so the LoRA transfers to all of them. It downloads it for you (resumable, ~6.9 GB) into Stability Matrix's checkpoint folder. Or train on any local SDXL checkpoint; v-prediction models (NoobAI style) are detected from the file header and trained correctly.
 - **Real dataset cleaning.** Scans all subfolders and drops images under ~0.5 MP (they teach blur), extreme aspect ratios (comic strips, scrolls), unreadable files, and **near-duplicates** via a 256-bit perceptual hash, keeping the largest copy of each artwork. Transparent images are flattened onto white, huge ones are downscaled with Lanczos. Originals are never modified, and every dropped file is listed with the reason.
-- **Best-in-class tagging.** Runs **WD EVA02-Large v3**, the most accurate Danbooru tagger, on the GPU. Interrupted tagging resumes where it stopped.
+- **Best-in-class tagging.** Runs **PixAI Tagger v1.0** (Sept 2026, 30,877 tags, 1008 px) on the GPU. On 320 Danbooru posts uploaded after its training cutoff it found 2.3× the characters WD EVA02-Large v3 did, its general tags were 10 points more precise at the same recall, and it adds series tags. Interrupted tagging resumes where it stopped; projects tagged by an older kiln are re-tagged automatically.
 - **Captions that teach style.** Illustrious-format captions: trigger word first, then counts, characters, rating and *every* visible tag. Tagging everything is what makes the LoRA attach the artist's style to the trigger instead of baking in their favourite subjects. Comic and 4koma pages and images without people (link placeholders, announcements, logos) are held back automatically.
 - **A recipe tuned for style**, not copied from a tutorial:
   - LoRA rank 32/16 **plus conv layers (LoCon) 16/8**, which carry line weight, shading and texture: the bulk of an art style
@@ -202,4 +202,4 @@ For commercial licensing, open an issue.
 
 Created by [Visiuun](https://github.com/visiuun).
 
-Training by [kohya-ss/sd-scripts](https://github.com/kohya-ss/sd-scripts), tagging by [SmilingWolf's WD EVA02-Large v3](https://huggingface.co/SmilingWolf/wd-eva02-large-tagger-v3), base model [Illustrious XL](https://huggingface.co/OnomaAIResearch/Illustrious-xl-early-release-v0) by OnomaAI, environment by [uv](https://github.com/astral-sh/uv), UI by [egui](https://github.com/emilk/egui).
+Training by [kohya-ss/sd-scripts](https://github.com/kohya-ss/sd-scripts), tagging by [PixAI Tagger v1.0](https://huggingface.co/pixai-labs/pixai-tagger-v1.0), base model [Illustrious XL](https://huggingface.co/OnomaAIResearch/Illustrious-xl-early-release-v0) by OnomaAI, environment by [uv](https://github.com/astral-sh/uv), UI by [egui](https://github.com/emilk/egui).
